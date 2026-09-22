@@ -6,7 +6,7 @@ This is the official source code for the paper **"Behavior-Conditioned Flow Matc
 
 Generative sequential recommenders built on diffusion models suffer from uninformative Gaussian priors and complex stochastic trajectories, and recent flow-matching adaptations often sacrifice mathematical rigor through heuristic noise injection. Flow4SR addresses these issues by introducing **Behavior-Conditioned Flow Matching**, a deterministic, straight-path generation paradigm with two tailored designs:
 
-- **Behavior-conditioned prior**: the starting point of generation is derived directly from historical interactions rather than random noise, strictly conditioning the process on user intent;
+- **Behavior-guided prior**: the starting point of generation is derived directly from historical interactions rather than random noise, strictly conditioning the process on user intent;
 - **Adaptive vector field learning**: an AdaLN-Zero based mechanism dynamically modulates the flow dynamics according to user context.
 
 Extensive experiments on six benchmarks demonstrate that Flow4SR significantly outperforms state-of-the-art baselines while achieving superior inference efficiency and robustness against data noise.
@@ -35,16 +35,16 @@ Or launch a training directly with your own settings:
 ```bash
 python main.py  --data_name [DATASET] \
                 --lr [LEARNING_RATE] \
-                --w_ce [W_CE] \
-                --predictor_dropout_prob [PREDICTOR_DROPOUT] \
+                --lambda_ce [LAMBDA_CE] \
+                --flow_dropout_prob [FLOW_DROPOUT] \
                 --num_attention_heads [N_HEADS] \
                 --train_name [LOG_NAME]
 ```
 
 The recommended hyper-parameters for each dataset:
 
-| Dataset | predictor_dropout_prob | w_ce |
-| ------- | ---------------------- | ---- |
+| Dataset | flow_dropout_prob | lambda_ce |
+| ------- | ----------------- | --------- |
 | LastFM  | 0.3                    | 0.8  |
 | Beauty  | 0.1                    | 0.5  |
 | Sports  | 0.5                    | 0.7  |
@@ -52,7 +52,7 @@ The recommended hyper-parameters for each dataset:
 | ML-1M   | 0.5                    | 1.2  |
 | Yelp    | 0.4                    | 0.5  |
 
-Other recommended settings: `num_hidden_layers=4`, `num_attention_heads=4`, `predictor_blocks=4`, `w_cfm=1`, `n_steps=5`, `batch_size=512`, `lr=0.0015`, `weight_decay=1e-4`. Logs and model checkpoints are saved under `src/output/`.
+Other recommended settings: `num_hidden_layers=4`, `num_attention_heads=4`, `adaln_blocks=4`, `euler_steps=5`, `batch_size=512`, `lr=0.0015`, `weight_decay=1e-4`. Logs and model checkpoints are saved under `src/output/`.
 
 ### Testing a pretrained model
 

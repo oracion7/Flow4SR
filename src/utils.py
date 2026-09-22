@@ -142,11 +142,10 @@ def parse_args():
 
     # ========== flow4sr ==========
     if args.model_name.lower() == "flow4sr":
-        parser.add_argument("--predictor_blocks", default=4, type=int)
-        parser.add_argument("--predictor_dropout_prob", default=0.2, type=float)
-        parser.add_argument("--w_cfm", default=1.0, type=float)
-        parser.add_argument("--w_ce", default=1.0, type=float)
-        parser.add_argument("--n_steps", default=5, type=int)
+        parser.add_argument("--adaln_blocks", default=4, type=int)
+        parser.add_argument("--flow_dropout_prob", default=0.2, type=float)
+        parser.add_argument("--lambda_ce", default=1.0, type=float)
+        parser.add_argument("--euler_steps", default=5, type=int)
 
     return parser.parse_args()
 

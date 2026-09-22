@@ -12,40 +12,40 @@ class Flow4SRModel(GenerativeSequentialRecommender):
     """
     Flow-based Sequential Recommender Model.
 
-    This model uses Conditional Flow Matching (CFM) to learn the transformation
-    from sequence representation (x0) to target item embedding (x1).
+    This model implements Behavior-Conditioned Flow Matching: a Conditional
+    Flow Matching (CFM) framework that learns the transformation from the
+    behavior-guided prior (x0) to the target item embedding (x1).
     """
 
     def __init__(self, args):
         super().__init__(args)
         self.args = args
 
-        # Item encoder: bidirectional transformer for sequence encoding
-        self.item_encoder = BidirectionalTransformer(args)
-        self.item_embeddings = self.item_encoder.item_embeddings
+        # Sequence encoder (phi): bidirectional Transformer for behavior encoding
+        self.sequence_encoder = BidirectionalTransformer(args)
+        self.item_embeddings = self.sequence_encoder.item_embeddings
 
-        # Flow model: predictor network for learning the flow field
-        self.flow_model = AdaLNPredictor(args)
+        # Flow model (f_theta): AdaLN-based flow model for vector field learning
+        self.flow_model = AdaLNFlowModel(args)
 
-        # Loss weights
-        self.w_cfm = args.w_cfm  # CFM loss weight
-        self.w_ce = args.w_ce  # Cross-entropy loss weight
+        # Balancing coefficient lambda for the representation alignment loss (L_ce)
+        self.lambda_ce = args.lambda_ce
 
-        # Number of steps for inference
-        self.n_steps = args.n_steps
+        # Number of Euler integration steps (N) for inference
+        self.euler_steps = args.euler_steps
 
-    def get_seq_rep(self, input_ids):
+    def get_behavior_prior(self, input_ids):
         """
-        Get sequence representation from input sequence.
+        Construct the behavior-guided prior x0 from the input sequence.
 
         Args:
             input_ids: Input sequence of item IDs [batch_size, seq_len]
 
         Returns:
-            x0: Sequence representation [batch_size, hidden_size]
+            x0: The behavior-guided prior [batch_size, hidden_size]
         """
-        seq_output = self.item_encoder(input_ids)
-        # Take the last position as sequence representation
+        seq_output = self.sequence_encoder(input_ids)
+        # Extract the final hidden state: x0 = h_{n-1}
         x0 = seq_output[:, -1, :]
         return x0
 
@@ -59,11 +59,11 @@ class Flow4SRModel(GenerativeSequentialRecommender):
 
         Returns:
             x1_hat: Predicted target item embedding [batch_size, hidden_size]
-            x0: Sequence representation [batch_size, hidden_size]
+            x0: The behavior-guided prior [batch_size, hidden_size]
             x1: Ground truth target item embedding [batch_size, hidden_size]
         """
-        # 1. Get sequence representation x0
-        x0 = self.get_seq_rep(input_ids)
+        # 1. Construct the behavior-guided prior x0
+        x0 = self.get_behavior_prior(input_ids)
 
         # 2. Get target item embedding x1
         x1 = self.item_embeddings(target_ids)
@@ -77,9 +77,9 @@ class Flow4SRModel(GenerativeSequentialRecommender):
         # 4. Construct xt using linear interpolation: xt = (1-t)*x0 + t*x1
         xt = (1 - t) * x0 + t * x1
 
-        # 5. Predict x1 using flow model
+        # 5. Predict x1 using the flow model: x1_hat = f_theta(xt, t, x0)
         # Note: t is [batch_size, 1], flow_model will handle the shape internally
-        x1_hat = self.flow_model(xt, x0, t)
+        x1_hat = self.flow_model(xt, t, x0)
 
         return x1_hat, x0, x1
 
@@ -95,25 +95,23 @@ class Flow4SRModel(GenerativeSequentialRecommender):
             user_ids: User IDs (unused in this implementation)
 
         Returns:
-            loss: Total weighted loss (CFM loss + CE loss)
+            loss: Total joint objective L = L_cfm + lambda * L_ce
         """
         x1_hat, x0, x1 = self.forward(input_ids, target_ids)
 
-        # CFM loss: Mean squared error between predicted and ground truth x1
-        # This loss comes from the flow model's prediction
+        # Conditional flow matching loss (L_cfm): MSE between the predicted and
+        # ground-truth target item embeddings
         loss_cfm = F.mse_loss(x1_hat, x1)
 
-        # Cross-entropy loss: Classification loss using sequence representation
-        # This loss comes from the item encoder's representation
+        # Representation alignment loss (L_ce): cross-entropy over the full item
+        # set using the behavior-guided prior, which prevents embedding collapse
         all_items = self.item_embeddings.weight  # [item_size, hidden_size]
         # [batch_size, item_size]
         logits = torch.matmul(x0, all_items.transpose(0, 1))
         loss_ce = F.cross_entropy(logits, target_ids)
 
-        # Weighted total loss
-        weighted_loss_cfm = self.w_cfm * loss_cfm
-        weighted_loss_ce = self.w_ce * loss_ce
-        loss = weighted_loss_cfm + weighted_loss_ce
+        # Joint optimization: L = L_cfm + lambda * L_ce
+        loss = loss_cfm + self.lambda_ce * loss_ce
 
         return loss
 
@@ -121,8 +119,9 @@ class Flow4SRModel(GenerativeSequentialRecommender):
         """
         Full inference procedure using Euler integration.
 
-        Starting from x0, iteratively apply the flow model to transform
-        to x1 through N discrete steps.
+        Starting from the behavior-guided prior x0, iteratively apply the flow
+        model to transform to x1 through N discrete Euler steps along the
+        learned straight trajectory.
 
         Args:
             input_ids: Input sequence of item IDs [batch_size, seq_len]
@@ -130,60 +129,61 @@ class Flow4SRModel(GenerativeSequentialRecommender):
         Returns:
             scores: Item recommendation scores [batch_size, item_size]
         """
-        # Initialize: start from sequence representation
-        x0 = self.get_seq_rep(input_ids)
+        # Initialize: start from the behavior-guided prior
+        x0 = self.get_behavior_prior(input_ids)
         xt = x0.clone()
 
         batch_size = xt.size(0)
         device = xt.device
-        N = self.n_steps
-        dt = 1.0 / N  # Time step size
+        N = self.euler_steps
+        dt = 1.0 / N  # Discrete time step size: Delta t = 1/N
 
         # Euler integration: iterate from t=0 to t=1
         for i in range(N):
             t_value = i / N  # Current time step in [0, 1]
             t = torch.full((batch_size,), t_value, device=device)  # [batch_size]
 
-            # Predict x1 at current time step
-            x1_pred = self.flow_model(xt, x0, t)
+            # Predict the target terminus at the current time step
+            x1_pred = self.flow_model(xt, t, x0)
 
             # Stop at the last step
             if i == N - 1:
                 break
 
-            # Euler step: compute velocity and update xt
-            # Velocity: vt = (x1_pred - xt) / (1 - t)
+            # Euler step: derive the predicted vector field and update xt
+            # v_t = (x1_pred - xt) / (1 - t)
             vt = (x1_pred - xt) / (1 - t_value + 1e-8)
-            # Update: xt = xt + vt * dt
+            # Update: xt = xt + v_t * dt
             xt = xt + vt * dt
 
-        # Final prediction
-        x_hat = xt
+        # Final state approximates the target item embedding x1_hat
+        x1_hat = xt
         all_items = self.item_embeddings.weight
         # [batch_size, item_size]
-        scores = torch.matmul(x_hat, all_items.transpose(0, 1))
+        scores = torch.matmul(x1_hat, all_items.transpose(0, 1))
 
         return scores
 
 
-class AdaLNPredictor(nn.Module):
+class AdaLNFlowModel(nn.Module):
     """
-    AdaLN-based predictor for flow matching.
+    AdaLN-based Flow Model (f_theta).
 
-    This model predicts the target embedding x1 from the interpolated state xt,
-    conditioned on the sequence representation x0 and time step t.
+    The flow model predicts the target embedding x1_hat from the interpolated
+    state xt, conditioned on the behavior-guided prior x0 and the timestep t
+    (vector field parameterization via AdaLN-Zero).
 
     Architecture:
-        - Time embedding via TimeProjMLP
+        - Timestep embedding Embed(t) via TimeProjMLP
         - Condition projection for x0
-        - Multiple AdaLN blocks with adaptive normalization
+        - A stack of L AdaLN-Zero blocks with adaptive normalization
         - Final adaptive layer normalization and output head
 
     Args:
         args: Configuration object containing:
             - hidden_size: Dimension of embeddings
-            - predictor_blocks: Number of AdaLN blocks
-            - predictor_dropout_prob: Dropout probability
+            - adaln_blocks: Number of AdaLN-Zero blocks (L)
+            - flow_dropout_prob: Dropout probability
     """
 
     def __init__(self, args):
@@ -194,12 +194,12 @@ class AdaLNPredictor(nn.Module):
         # 1. Preprocessing of time and conditions
         self.time_mlp = TimeProjMLP(args)
 
-        # Map x0 to the same dimension as time embedding
+        # Map x0 to the same dimension as the timestep embedding
         self.cond_proj = nn.Linear(args.hidden_size, args.hidden_size)
 
         # 2. Backbone network
         self.blocks = nn.ModuleList(
-            [AdaLNBlock(args) for _ in range(args.predictor_blocks)]
+            [AdaLNBlock(args) for _ in range(args.adaln_blocks)]
         )
 
         # 3. Final output layer
@@ -217,39 +217,48 @@ class AdaLNPredictor(nn.Module):
         if isinstance(m, nn.Linear):
             torch.nn.init.xavier_uniform_(m.weight)
             if m.bias is not None:
-                nn.init.constant_(m.bias, 0)
+                torch.nn.init.constant_(m.bias, 0)
 
-    def forward(self, xt, x0, t):
-        # --- 1. Construct global Condition vector c ---
+    def forward(self, xt, t, x0):
+        # --- 1. Construct the global condition vector c ---
         t_emb = self.time_mlp(t)  # [B, dim]
         cond_emb = self.cond_proj(x0)  # [B, dim]
 
         # Add time and condition (referencing DiT design, addition is more compact and usually works better than concatenation)
         c = t_emb + cond_emb  # [B, dim]
 
-        # --- 2. Pass through AdaLN Blocks ---
-        x = xt
+        # --- 2. Pass through the stack of AdaLN-Zero blocks ---
+        # z^(0) = xt
+        z = xt
         for block in self.blocks:
-            x = block(x, c)
+            z = block(z, c)
 
         # --- 3. Final output ---
         # The last layer also undergoes AdaLN processing
         c_final = self.final_ada_lin(c)
         scale, shift = c_final.chunk(2, dim=1)
 
-        x = self.final_norm(x)
-        x = x * (1 + scale) + shift
-        x = self.head(x)
+        z = self.final_norm(z)
+        z = z * (1 + scale) + shift
+        x1_hat = self.head(z)
 
-        return x
+        return x1_hat
 
 
 class AdaLNBlock(nn.Module):
+    """
+    AdaLN-Zero block.
+
+    Each block regresses the modulation parameters from the global condition
+    vector c and applies them to the normalized features, following
+    z^(l+1) = z^(l) + alpha * FFN(Norm(z^(l)) * (1 + gamma) + beta).
+    """
+
     def __init__(self, args):
         super().__init__()
         self.args = args
         self.hidden_size = args.hidden_size
-        self.dropout = nn.Dropout(args.predictor_dropout_prob)
+        self.dropout = nn.Dropout(args.flow_dropout_prob)
 
         # Standard LayerNorm, but in AdaLN we manually predict affine parameters, so disable built-in parameters here
         self.norm1 = nn.LayerNorm(args.hidden_size, elementwise_affine=False)
@@ -261,9 +270,10 @@ class AdaLNBlock(nn.Module):
             nn.Linear(args.hidden_size * 2, args.hidden_size),
         )
 
-        # AdaLN Core: Predict (scale, shift, gate) based on condition c
-        # scale, shift are used to modulate Norm
-        # gate controls the strength of residual connection (Zero-init strategy)
+        # AdaLN Core: Predict (scale, shift, gate) based on condition c,
+        # corresponding to (gamma, beta, alpha) in the paper:
+        # scale (gamma) and shift (beta) are used to modulate Norm
+        # gate (alpha) controls the strength of residual connection (Zero-init strategy)
         self.ada_lin = nn.Sequential(
             nn.SiLU(), nn.Linear(args.hidden_size, 3 * args.hidden_size)
         )
@@ -274,30 +284,30 @@ class AdaLNBlock(nn.Module):
             self.ada_lin[-1].weight.zero_()
             self.ada_lin[-1].bias.zero_()
 
-    def forward(self, x, c):
-        # x: [B, dim]
-        # c: [B, dim] (Condition vector)
+    def forward(self, z, c):
+        # z: [B, dim] (intermediate feature representation z^(l))
+        # c: [B, dim] (global condition vector)
 
         # 1. Generate modulation parameters
         chunks = self.ada_lin(c).chunk(3, dim=1)
         scale, shift, gate = chunks[0], chunks[1], chunks[2]
 
         # 2. Modulate (Normalize -> Scale -> Shift)
-        x_norm = self.norm1(x)
-        x_modulated = x_norm * (1 + scale) + shift
+        z_norm = self.norm1(z)
+        z_modulated = z_norm * (1 + scale) + shift
 
         # 3. Apply FFN
-        h = self.ffn(x_modulated)
+        h = self.ffn(z_modulated)
         h = self.dropout(h)
 
         # 4. Gated Residual Connection
-        # x_{l+1} = x_l + gate * FFN(AdaLN(x_l))
-        return x + gate * h
+        # z^(l+1) = z^(l) + gate * FFN(AdaLN(z^(l)))
+        return z + gate * h
 
 
 class TimeProjMLP(nn.Module):
     """
-    Time projection MLP that converts scalar timesteps into high-dimensional embeddings.
+    Timestep embedding Embed(t): converts scalar timesteps into high-dimensional embeddings.
 
     Uses sinusoidal positional encoding followed by a two-layer MLP with SiLU activation.
     This allows the model to effectively condition on continuous time values in the flow matching process.

@@ -5,11 +5,10 @@ python main.py \
 --data_name lastfm \
 --num_hidden_layers 4 \
 --num_attention_heads 4 \
---predictor_blocks 4 \
---predictor_dropout_prob 0.3 \
---w_cfm 1 \
---w_ce 0.8 \
---n_steps 5 \
+--adaln_blocks 4 \
+--flow_dropout_prob 0.3 \
+--lambda_ce 0.8 \
+--euler_steps 5 \
 --batch_size 512 \
 --lr 0.0015 \
 --weight_decay 0.0001
