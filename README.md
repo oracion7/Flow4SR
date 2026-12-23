@@ -1,6 +1,6 @@
 # Flow4SR
 
-This is the official source code for the paper **"Behavior-Conditioned Flow Matching via Adaptive Vector Field for Generative Sequential Recommendation"** (*Expert Systems with Applications*, 2026).
+This is the official source code for the paper **"Behavior-Conditioned Flow Matching via Adaptive Vector Field for Generative Sequential Recommendation"** (*Expert Systems with Applications*, 2026, DOI: 10.1016/j.eswa.2026.134427).
 
 ## Introduction
 
